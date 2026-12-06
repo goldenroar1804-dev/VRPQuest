@@ -18,72 +18,80 @@ import java.net.URL
 
 
 fun downloadFile(url: String, destinationPath: String, customHeader: String, progress: (Float) -> Unit, IsStopping: MutableState<Boolean> = mutableStateOf(false)): Boolean {
-    println("$url START")
+    val file = File(destinationPath)
+    file.parentFile?.mkdirs()
+
     val client = OkHttpClient.Builder()
+        .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .addNetworkInterceptor { chain ->
-            // Do NOT override the URL here
             val request = chain.request().newBuilder()
-                .header("User-Agent", customHeader) // Add header only
+                .header("User-Agent", customHeader)
                 .build()
             chain.proceed(request)
         }
         .build()
-    println("REQUEST $url")
-    val request = Request.Builder().url(url).build()
-    val response = client.newCall(request).execute()
-    Log.i(TAG, response.toString())
-    if (!response.isSuccessful) {
-        println("Download failed: ${response.code}")
-        return false
-    }
-    println("BODY $url ")
 
-    val file = File(destinationPath)
-    if (file.parentFile!!.exists()) {
-        file.parentFile!!.mkdirs()
-    }
+    var lastError: Exception? = null
+    for (attempt in 0 until 3) {
+        if (IsStopping.value) return false
+        try {
+            file.delete()
+            val request = Request.Builder().url(url).build()
+            client.newCall(request).execute().use { response ->
+                Log.i(TAG, response.toString())
+                if (!response.isSuccessful) {
+                    Log.e(TAG, "Download failed with HTTP ${response.code}: $url")
+                    return false
+                }
 
-    val sourceBytes = response.body!!.source()
-    val sink = file.sink().buffer()
-    println("DOWNLOAD $url ")
-    val contentLength = response.body!!.contentLength()
-    var totalRead: Long = 0
-    var lastRead: Long
-    var count: Long = 0
-    while (sourceBytes
-            .read(sink.buffer, 4L * 1024)
-            .also { lastRead = it } != -1L && !IsStopping.value
-    ) {
+                val body = response.body ?: throw java.io.IOException("Server returned an empty response body")
+                val expectedLength = body.contentLength()
+                var totalRead = 0L
+                body.source().use { source ->
+                    file.outputStream().buffered().use { output ->
+                        val buffer = okio.Buffer()
+                        while (!IsStopping.value) {
+                            val read = source.read(buffer, 64L * 1024L)
+                            if (read == -1L) break
+                            output.write(buffer.readByteArray())
+                            totalRead += read
+                            if (expectedLength > 0L) {
+                                progress((totalRead.toFloat() / expectedLength.toFloat()).coerceIn(0f, 0.99f))
+                            }
+                        }
+                    }
+                }
 
-        totalRead += lastRead
-        sink.emitCompleteSegments()
-
-        count++
-        //only report progress every 100th write, to be more efficient
-        if (count > 100) {
-            progress((((totalRead) * 100L) / contentLength) / 100F)
-            count = 0
+                if (IsStopping.value) {
+                    file.delete()
+                    return false
+                }
+                if (expectedLength >= 0L && totalRead != expectedLength) {
+                    throw java.io.EOFException("Incomplete download: received $totalRead of $expectedLength bytes")
+                }
+            }
+            progress(1.0F)
+            Log.i(TAG, "Download finished: $destinationPath")
+            return true
+        } catch (e: Exception) {
+            lastError = e
+            Log.w(TAG, "Download attempt ${attempt + 1}/3 failed for $url", e)
+            file.delete()
+            if (attempt < 2 && !IsStopping.value) {
+                try { Thread.sleep(1000L * (attempt + 1)) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
         }
     }
 
-    var totalBytesRead = 0L
-
-    while (true) {
-        if(IsStopping.value) { break }
-
-        val readCount = response.body!!.source().read(sink.buffer,4L * 1024)
-        if (readCount == -1L) break
-        totalBytesRead += readCount
-    }
-
-    progress(1.0F)
-    sink.close()
-    response.body!!.close()
-
-    println("Download finished: $destinationPath")
-    return true
+    Log.e(TAG, "Download failed after 3 attempts: $url", lastError)
+    return false
 }
-
 
 fun getUrlFileList(url: String, customHeader: String): String {
     val client = OkHttpClient.Builder()

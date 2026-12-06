@@ -22,6 +22,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 private fun readMetadataTextWithRetry(url: String): String {
     val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
@@ -36,8 +38,6 @@ private fun readMetadataTextWithRetry(url: String): String {
     }
     throw java.io.IOException("Unable to read $url after 3 attempts", last)
 }
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 class Game(
     val GameName:String,

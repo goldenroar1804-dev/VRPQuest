@@ -22,6 +22,20 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URL
 import java.util.concurrent.TimeUnit
+
+private fun readMetadataTextWithRetry(url: String): String {
+    val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
+    var last: Exception? = null
+    repeat(3) { attempt ->
+        try {
+            client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code} from $url")
+                return response.body?.string() ?: throw java.io.IOException("Empty response from $url")
+            }
+        } catch (e: Exception) { last = e; if (attempt < 2) Thread.sleep(800L * (attempt + 1)) }
+    }
+    throw java.io.IOException("Unable to read $url after 3 attempts", last)
+}
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -89,13 +103,20 @@ fun MetadataInitialize(context:Context, state: (Int) -> Unit, progress: (Float) 
 
         var testjson = JSONObject()
 
-       if(isLinkOnlineOkHttp("https://raw.githubusercontent.com/vrpyou/quest/main/vrp-public.json")) {
-           testjson = JSONObject(URL("https://raw.githubusercontent.com/vrpyou/quest/main/vrp-public.json").readText())
-       } else {
-           disableSSLCertificateChecking()
-           testjson = JSONObject(URL("https://vrpirates.wiki/downloads/vrp-public.json").readText())
-           enableSSLCertificateChecking()
+       val metadataUrls = listOf("https://raw.githubusercontent.com/vrpyou/quest/main/vrp-public.json", "https://vrpirates.wiki/downloads/vrp-public.json")
+       var metadataLoaded = false
+       var lastMetadataError: Exception? = null
+       for (metadataUrl in metadataUrls) {
+           try {
+               testjson = JSONObject(readMetadataTextWithRetry(metadataUrl))
+               metadataLoaded = true
+               break
+           } catch (e: Exception) {
+               lastMetadataError = e
+               Log.w("VRPQuest", "Metadata endpoint failed: $metadataUrl", e)
+           }
        }
+       if (!metadataLoaded) throw java.io.IOException("Could not retrieve metadata from either configured server", lastMetadataError)
 
 
 

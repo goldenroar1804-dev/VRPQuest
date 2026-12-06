@@ -6,6 +6,23 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URL
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+private fun readRemoteTextWithRetry(url: String): String {
+    val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
+    var last: Exception? = null
+    repeat(3) { attempt ->
+        try {
+            client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code} from $url")
+                return response.body?.string() ?: throw java.io.IOException("Empty response from $url")
+            }
+        } catch (e: Exception) { last = e; if (attempt < 2) Thread.sleep(800L * (attempt + 1)) }
+    }
+    throw java.io.IOException("Unable to read $url after 3 attempts", last)
+}
 
 val RawGitHubUrl = "https://raw.githubusercontent.com/metalex201/VRPquestRelease"
 val GitHubUrl = "https://github.com/metalex201/VRPquestRelease"
@@ -16,12 +33,14 @@ suspend fun IfUpdateAvailable(context : Context) : Boolean {
     val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
     val checker = GlobalScope.launch {
         val localVersion = packageInfo.versionName
-        newestVersion = URL(RawGitHubUrl + "/refs/heads/main/version").readText()
-        println(localVersion.toString())
-        println(newestVersion.toString())
-        if(localVersion.toString().trim() != newestVersion.toString().trim()) {
-            println("is not equal" + true)
-            isUpdateAvailable = true
+        try {
+            newestVersion = readRemoteTextWithRetry(RawGitHubUrl + "/refs/heads/main/version")
+            println(localVersion.toString())
+            println(newestVersion.toString())
+            if (localVersion.toString().trim() != newestVersion.toString().trim()) isUpdateAvailable = true
+        } catch (e: Exception) {
+            android.util.Log.w("VRPQuest", "Update check failed; continuing with installed version", e)
+            isUpdateAvailable = false
         }
     }
     checker.join()
